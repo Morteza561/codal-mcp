@@ -15,6 +15,7 @@ import os
 import random
 import time
 import weakref
+from collections import Counter
 from collections.abc import Callable
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -69,6 +70,7 @@ _lock: asyncio.Lock | None = None
 _last = 0.0  # monotonic time the last request was sent
 _blocked_until = 0.0
 _fills: weakref.WeakValueDictionary[tuple, asyncio.Lock] = weakref.WeakValueDictionary()
+metrics: Counter[str] = Counter()
 _cache: dict[tuple, tuple[float, float, Any]] = {}  # key -> (stored at, ttl, body)
 
 
@@ -98,6 +100,7 @@ def set_transport(transport: httpx.AsyncBaseTransport | None) -> None:
     """Swap the transport (tests use httpx.MockTransport). Drops the current client, cache and block state."""
     global _transport, _client, _lock, _last, _blocked_until
     _transport, _client, _lock, _last, _blocked_until = transport, None, None, 0.0, 0.0
+    metrics.clear()
     _cache.clear()
     _fills.clear()
 
@@ -172,7 +175,9 @@ async def fetch(
 
 async def _fetch(key, url, query, host, text, ttl, parse):
     if (hit := _cache.get(key)) and time.monotonic() - hit[0] < hit[1]:
+        metrics["cache_hits"] += 1
         return copy.deepcopy(hit[2])
+    metrics["cache_misses"] += 1
     site, fetch_site, accept = HOSTS[host]
     if text:
         headers = dict(PAGE_HEADERS)
@@ -256,6 +261,7 @@ async def _request(url, headers, host, text) -> tuple[httpx.Response, bytes]:
         client = _get_client()
         try:
             timeout = httpx.Timeout(90, connect=4) if text and SLOW_LETTERS else client.timeout
+            metrics["codal_requests"] += 1
             async with client.stream("GET", url, headers=headers, timeout=timeout) as r:
                 content = b"" if r.status_code == 429 else await _read_capped(r, host)
                 if r.status_code == 429 or b"Captcha.aspx/GetCaptchaImage" in content or b"captchaImage" in content:

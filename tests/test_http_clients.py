@@ -8,7 +8,8 @@ from codal_mcp import http, server
 
 
 @pytest.mark.anyio
-async def test_http_clients_share_cache_and_concurrent_misses(monkeypatch):
+async def test_http_clients_share_cache_and_concurrent_misses(monkeypatch, caplog):
+    caplog.set_level("INFO", logger="codal_mcp.server")
     settings = {}
     monkeypatch.setenv("CODAL_MCP_HTTP_HOST", "reports.example")
     monkeypatch.setattr(server.mcp, "run", lambda transport, **kwargs: settings.update(kwargs))
@@ -48,3 +49,14 @@ async def test_http_clients_share_cache_and_concurrent_misses(monkeypatch):
         await call()
         assert len(calls) == 1
         assert not http._fills
+
+    logs = [
+        json.loads(r.message.removeprefix("codal_metrics "))
+        for r in caplog.records
+        if r.message.startswith("codal_metrics ")
+    ]
+    assert len(logs) == 4
+    assert logs[-1]["cache_hit_pct"] == 75
+    assert logs[-1]["codal_requests"] == 1
+    assert all(row["success"] and row["response_ms"] >= 0 for row in logs)
+    assert "فولاد" not in str(logs)

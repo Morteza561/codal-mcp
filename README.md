@@ -35,6 +35,16 @@ Set `CODAL_MCP_HTTP_HOST` to the public hostname without the scheme or path, the
 
 Use one persistent process. Separate HTTP clients share its bounded in-memory cache, request limiter and CAPTCHA cooldown. Simultaneous identical requests wait for the first successful result. Restarting clears the cache. Leave the host variable unset for stdio.
 
+## Portainer deployment
+
+Use a Git stack with this repository, reference `refs/heads/main`, and `docker-compose.yml`. Set `CODAL_HOST` to the public hostname. The external network `nginx_default` must exist. The defaults are `CODAL_CONTAINER=codal-mcp` and `CODAL_PORT=18080` on loopback. Use distinct values for a staging instance.
+
+After reviewing changes, use **Pull and redeploy**. Compose rebuilds from the checked-out source and locked dependencies. Verify the reported MCP version, the health check and an actual report. For rollback, select the last verified Git tag or revert the change in Git and redeploy. Keep any older external Compose job disabled. Nginx configurations with a static upstream hostname may need a reload if the container IP changes.
+
+### Metrics
+
+Filter the container logs for `codal_metrics`. Each tool invocation emits a JSON record. `response_ms` measures server execution including queue time, upstream retries and result formatting. Client and proxy latency are outside this measurement. `success` indicates completion. Cache hits, misses and `codal_requests` are cumulative per process and reset on restart. The hit percentage counts individual fetches, including lookups and attachments. It is null before the first lookup. Each actual HTTP attempt counts separately, including redirects and retries. The metrics contain no tool arguments or report data.
+
 ## Check a report
 
 Call `cd_letter` with `{"tracing_no":1645701}`. The captured monthly report for فولاد contained five tables and 72 rows. Look for سنگ آهن in خرید مواد اولیه. For audited statements, inspect `sheets` before selecting the income statement. The first page may be the auditor's opinion.

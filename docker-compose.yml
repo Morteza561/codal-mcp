@@ -1,0 +1,28 @@
+services:
+  codal-fork:
+    build: .
+    pull_policy: build
+    container_name: ${CODAL_CONTAINER:-codal-mcp}
+    restart: unless-stopped
+    environment:
+      CODAL_MCP_HTTP_HOST: ${CODAL_HOST:?Set CODAL_HOST to the public hostname}
+      CODAL_MCP_SLOW_LETTERS: "1"
+      TZ: Asia/Tehran
+    ports:
+      - "127.0.0.1:${CODAL_PORT:-18080}:8000"
+    networks:
+      - nginx
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8000),3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  nginx:
+    external: true
+    name: nginx_default

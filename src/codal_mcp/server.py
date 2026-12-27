@@ -6,13 +6,14 @@ import inspect
 import json
 import logging
 import os
+import time
 
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from . import __version__, codal  # noqa: F401  (imports register the tools)
-from .http import SLOW_LETTERS, ApiError
+from .http import SLOW_LETTERS, ApiError, metrics
 from .registry import TOOLS
 
 # Seconds one tool call may take, waiting for the request queue and retries included: hosts like the mcpfarsi router
@@ -62,14 +63,35 @@ def compact(fn):
 
     @functools.wraps(fn)
     async def run(*args, **kwargs):
+        start = time.perf_counter()
+        success = False
         deadline = 180 if SLOW_LETTERS and fn.__name__ == "cd_letter" else DEADLINE
         try:
             result = await asyncio.wait_for(fn(*args, **kwargs), deadline)
+            payload = json.dumps(_slim(result, top=True), ensure_ascii=False, separators=(",", ":"))
+            success = True
+            return payload
         except asyncio.TimeoutError:
             raise ApiError(
                 f"codal.ir did not answer within {deadline} s. Check the direct Iranian connection."
             ) from None
-        return json.dumps(_slim(result, top=True), ensure_ascii=False, separators=(",", ":"))
+        finally:
+            hits = metrics["cache_hits"]
+            total = hits + metrics["cache_misses"]
+            logging.getLogger(__name__).info(
+                "codal_metrics %s",
+                json.dumps(
+                    {
+                        "tool": fn.__name__,
+                        "success": success,
+                        "response_ms": round((time.perf_counter() - start) * 1000, 2),
+                        "cache_hits": hits,
+                        "cache_misses": metrics["cache_misses"],
+                        "cache_hit_pct": round(100 * hits / total, 2) if total else None,
+                        "codal_requests": metrics["codal_requests"],
+                    }
+                ),
+            )
 
     run.__doc__ = inspect.cleandoc(fn.__doc__ or "")
     return run
