@@ -1,6 +1,6 @@
 [project]
 name = "codal-mcp"
-version = "0.2.6+redirect.1"
+version = "0.2.6+redirect.2"
 description = "Unofficial read-only MCP server for codal.ir (کدال): disclosures, letters and financial statements of Iranian listed companies."
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -29,8 +29,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/sepehr071/codal-mcp"
-Issues = "https://github.com/sepehr071/codal-mcp/issues"
+Homepage = "https://github.com/Morteza561/codal-mcp"
+Issues = "https://github.com/Morteza561/codal-mcp/issues"
 Website = "https://mcpfarsi.ir/"
 
 [project.scripts]
