@@ -5,8 +5,10 @@ import functools
 import inspect
 import json
 import logging
+import os
 
 from mcp.server import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from . import __version__, codal  # noqa: F401  (imports register the tools)
@@ -94,7 +96,14 @@ for t in mcp._tool_manager.list_tools():
 
 def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per request floods client logs
-    mcp.run()
+    if host := os.getenv("CODAL_MCP_HTTP_HOST"):
+        security = TransportSecuritySettings(
+            allowed_hosts=[host, f"{host}:443", "127.0.0.1:8000", "localhost:8000"],
+            allowed_origins=[f"https://{host}"],
+        )
+        mcp.run("streamable-http", host="0.0.0.0", port=8000, stateless_http=True, transport_security=security)
+    else:
+        mcp.run()
 
 
 if __name__ == "__main__":

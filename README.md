@@ -29,6 +29,12 @@ For a local stdio client, replace the path below with the checkout directory.
 
 The optional slow mode allows 90 seconds for page reads and 180 seconds for a letter call. Set the client timeout above 180 seconds when using it. Without this setting the server keeps the 15-second tool deadline. Running plain `uvx codal-mcp` installs the upstream PyPI release.
 
+## Serve HTTP with a shared cache
+
+Set `CODAL_MCP_HTTP_HOST` to the public hostname without the scheme or path, then run `codal-mcp` directly. This enables the SDK's Streamable HTTP endpoint at `/mcp` on port 8000, listening on all container interfaces. Keep it behind a reverse proxy that preserves the Host header. Restrict access at the proxy. The service has no built-in authentication.
+
+Use one persistent process. Separate HTTP clients share its bounded in-memory cache, request limiter and CAPTCHA cooldown. Simultaneous identical requests wait for the first successful result. Restarting clears the cache. Leave the host variable unset for stdio.
+
 ## Check a report
 
 Call `cd_letter` with `{"tracing_no":1645701}`. The captured monthly report for فولاد contained five tables and 72 rows. Look for سنگ آهن in خرید مواد اولیه. For audited statements, inspect `sheets` before selecting the income statement. The first page may be the auditor's opinion.

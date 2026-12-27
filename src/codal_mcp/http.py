@@ -14,6 +14,7 @@ import math
 import os
 import random
 import time
+import weakref
 from collections.abc import Callable
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -67,6 +68,7 @@ _client: httpx.AsyncClient | None = None
 _lock: asyncio.Lock | None = None
 _last = 0.0  # monotonic time the last request was sent
 _blocked_until = 0.0
+_fills: weakref.WeakValueDictionary[tuple, asyncio.Lock] = weakref.WeakValueDictionary()
 _cache: dict[tuple, tuple[float, float, Any]] = {}  # key -> (stored at, ttl, body)
 
 
@@ -97,6 +99,7 @@ def set_transport(transport: httpx.AsyncBaseTransport | None) -> None:
     global _transport, _client, _lock, _last, _blocked_until
     _transport, _client, _lock, _last, _blocked_until = transport, None, None, 0.0, 0.0
     _cache.clear()
+    _fills.clear()
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -162,6 +165,12 @@ async def fetch(
     if host not in HOSTS:
         raise ApiError(f"Refusing to call unexpected host {host}.")
     key = (url, tuple(sorted(query.items())), text, parse)
+    # Identical requests wait for the cache fill. Cancellation releases the lock for the next waiter.
+    async with _fills.setdefault(key, asyncio.Lock()):
+        return await _fetch(key, url, query, host, text, ttl, parse)
+
+
+async def _fetch(key, url, query, host, text, ttl, parse):
     if (hit := _cache.get(key)) and time.monotonic() - hit[0] < hit[1]:
         return copy.deepcopy(hit[2])
     site, fetch_site, accept = HOSTS[host]
