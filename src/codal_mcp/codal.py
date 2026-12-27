@@ -71,6 +71,12 @@ def _symbol(v: str | None) -> str | None:
     return _ascii(v) or None
 
 
+def _search_result(body):
+    if not isinstance(body, dict) or not isinstance(body.get("Letters"), list) or body.get("IsAttacker"):
+        raise ApiError("codal.ir returned no search result.")
+    return body
+
+
 async def _search(params: dict[str, Any], ttl: float) -> dict[str, Any]:
     # The flags codal's own search page sends (setDefaultSearchModel); -1 means any.
     filters = {k: v for k, v in params.items() if v is not None}
@@ -95,10 +101,7 @@ async def _search(params: dict[str, Any], ttl: float) -> dict[str, Any]:
         "search": "true" if filters.keys() - {"PageNumber"} else "false",
         **filters,
     }
-    body = await fetch(f"{SEARCH}/v2/q", query, ttl=ttl)
-    if not isinstance(body, dict) or not isinstance(body.get("Letters"), list):
-        raise ApiError("codal.ir returned no search result.")
-    return body
+    return await fetch(f"{SEARCH}/v2/q", query, ttl=ttl, parse=_search_result)
 
 
 def _row(x: dict[str, Any]) -> dict[str, Any]:
@@ -349,6 +352,50 @@ def _link(path: str) -> str:
     return path if path.startswith("http") else f"{WWW}{path if path.startswith('/') else '/' + path}"
 
 
+def _report(html: str) -> dict[str, Any]:
+    """Only cache a report once we can extract its contents."""
+    out: dict[str, Any] = {}
+    sheets = _sheets(html)
+    if sheets:
+        out["sheets"] = sheets
+        shown = re.search(r'<option selected="selected" value="(-?\d+)"', html)
+        out["sheet"] = int(shown[1]) if shown else None
+    ds = _datasource(html)
+    if ds:
+        out["report"] = _ascii(ds.get("title_Fa"))
+        out["period_months"] = ds.get("period")
+        out["period_end"] = _ascii(ds.get("periodEndToDate"))
+        out["year_end"] = _ascii(ds.get("yearEndToDate"))
+        out["audited"] = ds.get("isAudited")
+        out["consolidated"] = ds.get("isConsolidated")
+        out["unit_note"] = _label(html, "ctl00_pPriceNote")
+        out["listed_capital"] = _label(html, "ctl00_lblListedCapital")
+        tables, size = [], 0
+        for t in _tables(ds):
+            size += sum(len(r) + 1 for r in t["rows"])
+            if size > MAX_TEXT and tables:
+                out["truncated"] = True
+                break
+            tables.append(t)
+        out["tables"] = tables
+    else:
+        if "var datasource" in html or not (_label(html, "lblCompany") or "ucLetterAuditing" in html):
+            raise ApiError("Unrecognized Codal report page.")
+        out["text"], truncated = _clip(_visible_text(html))
+        if truncated:
+            out["truncated"] = True
+    if not (out.get("tables") or out.get("text")):
+        raise ApiError("Codal returned an empty report.")
+    return out
+
+
+def _attachment_page(html: str) -> list[dict[str, str]]:
+    rows = _attachments(html)
+    if not rows:
+        raise ApiError("Codal returned an invalid attachment page.")
+    return rows
+
+
 @tool("Read one Codal letter")
 async def cd_letter(
     tracing_no: Annotated[int, Field(description="Tracing number (شماره پیگیری) from cd_search_letters.", ge=1)],
@@ -380,37 +427,13 @@ async def cd_letter(
         page_url, params = _split(url)
         if sheet is not None:
             params["sheetId"] = str(sheet)
-        html = await fetch(page_url, params, text=True, ttl=LETTER_TTL)
-        ds = _datasource(html)
-        if ds:
-            out["report"] = _ascii(ds.get("title_Fa"))
-            out["period_months"] = ds.get("period")
-            out["period_end"] = _ascii(ds.get("periodEndToDate"))
-            out["year_end"] = _ascii(ds.get("yearEndToDate"))
-            out["audited"] = ds.get("isAudited")
-            out["consolidated"] = ds.get("isConsolidated")
-            out["unit_note"] = _label(html, "ctl00_pPriceNote")
-            out["listed_capital"] = _label(html, "ctl00_lblListedCapital")
-            sheets = _sheets(html)
-            if sheets:
-                out["sheets"] = sheets
-                shown = re.search(r'<option selected="selected" value="(-?\d+)"', html)
-                out["sheet"] = int(shown[1]) if shown else sheet
-            tables, size = [], 0
-            for t in _tables(ds):
-                size += sum(len(r) + 1 for r in t["rows"])
-                if size > MAX_TEXT and tables:
-                    out["truncated"] = True
-                    break
-                tables.append(t)
-            out["tables"] = tables
-        else:
-            out["text"], truncated = _clip(_visible_text(html))
-            if truncated:
-                out["truncated"] = True
+        report = await fetch(page_url, params, text=True, ttl=LETTER_TTL, parse=_report)
+        if "sheet" in report and report["sheet"] is None:
+            report["sheet"] = sheet
+        out.update(report)
     if x.get("HasAttachment") and x.get("AttachmentUrl"):
         page_url, params = _split(x["AttachmentUrl"])
-        out["attachments"] = _attachments(await fetch(page_url, params, text=True, ttl=LETTER_TTL))
+        out["attachments"] = await fetch(page_url, params, text=True, ttl=LETTER_TTL, parse=_attachment_page)
     return out
 
 

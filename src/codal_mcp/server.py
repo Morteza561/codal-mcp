@@ -10,7 +10,7 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 
 from . import __version__, codal  # noqa: F401  (imports register the tools)
-from .http import ApiError
+from .http import SLOW_LETTERS, ApiError
 from .registry import TOOLS
 
 # Seconds one tool call may take, waiting for the request queue and retries included: hosts like the mcpfarsi router
@@ -61,11 +61,12 @@ def compact(fn):
 
     @functools.wraps(fn)
     async def run(*args, **kwargs):
+        deadline = 180 if SLOW_LETTERS and fn.__name__ == "cd_letter" else DEADLINE
         try:
-            result = await asyncio.wait_for(fn(*args, **kwargs), DEADLINE)
+            result = await asyncio.wait_for(fn(*args, **kwargs), deadline)
         except asyncio.TimeoutError:
             raise ApiError(
-                f"codal.ir did not answer within {DEADLINE} s. Check the direct Iranian connection."
+                f"codal.ir did not answer within {deadline} s. Check the direct Iranian connection."
             ) from None
         return json.dumps(_slim(result, top=True), ensure_ascii=False, separators=(",", ":"))
 

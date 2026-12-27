@@ -11,8 +11,10 @@ import asyncio
 import copy
 import json as json_lib
 import math
+import os
 import random
 import time
+from collections.abc import Callable
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -45,6 +47,7 @@ PAGE_HEADERS = {
 }
 
 MIN_INTERVAL = 2.0  # seconds between two requests to codal.ir; all requests are serialized
+SLOW_LETTERS = os.getenv("CODAL_MCP_SLOW_LETTERS") == "1"
 JITTER = (0.1, 0.5)  # extra seconds added to each gap
 BLOCK_COOLDOWN = 60  # minimum pause after a 429 or captcha, in seconds
 MAX_RETRIES = 1  # read timeouts, network errors and 5xx only; connect timeouts, 429 and 403 are never retried
@@ -141,7 +144,14 @@ def _cooldown(retry_after: str | None) -> int:
         return BLOCK_COOLDOWN
 
 
-async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = False, ttl: float = CACHE_TTL) -> Any:
+async def fetch(
+    url: str,
+    params: dict[str, Any] | None = None,
+    text: bool = False,
+    ttl: float = CACHE_TTL,
+    *,
+    parse: Callable | None = None,
+) -> Any:
     """GET an endpoint and return the parsed JSON body, or the decoded body of a page when `text`.
 
     Answers are cached for `ttl` seconds. A 429 or captcha pauses new upstream calls for at least
@@ -151,7 +161,7 @@ async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = Fal
     host = httpx.URL(url).host
     if host not in HOSTS:
         raise ApiError(f"Refusing to call unexpected host {host}.")
-    key = (url, tuple(sorted(query.items())), text)
+    key = (url, tuple(sorted(query.items())), text, parse)
     if (hit := _cache.get(key)) and time.monotonic() - hit[0] < hit[1]:
         return copy.deepcopy(hit[2])
     site, fetch_site, accept = HOSTS[host]
@@ -159,10 +169,28 @@ async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = Fal
         headers = dict(PAGE_HEADERS)
     else:
         headers = {"Referer": f"{site}/", "Accept": accept, "sec-fetch-site": fetch_site, "Origin": site}
+    target = httpx.URL(url, params=query) if query else httpx.URL(url)
+    seen = set()
     for attempt in range(MAX_RETRIES + 1):
         last = attempt == MAX_RETRIES
         try:
-            r, content = await _request(url, query, headers, host, text)
+            while True:
+                seen.add(target)
+                r, content = await _request(target, headers, host, text)
+                if not r.is_redirect:
+                    break
+                if not text or host != "www.codal.ir" or not r.next_request or len(seen) > 3:
+                    raise ApiError("Unexpected or excessive Codal redirect.", r.status_code)
+                target = r.next_request.url.copy_with(fragment=None)
+                if (
+                    target.scheme != "https"
+                    or target.host != host
+                    or target.port is not None
+                    or target.userinfo
+                    or target in seen
+                    or not target.path.startswith("/Reports/")
+                ):
+                    raise ApiError("Unsafe or circular Codal redirect.", r.status_code)
         except ApiError as e:
             # A connect timeout is codal.ir ignoring this IP (it hangs for non-Iranian ones): a retry only waits again.
             # curl_cffi raises a plain TimeoutException for both kinds, so its message tells them apart.
@@ -170,27 +198,44 @@ async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = Fal
                 raise
             await asyncio.sleep(RETRY_DELAY)
             continue
-        if r.status_code >= 500 and not last:
+        # Codal sometimes renders a server failure inside an HTTP 200 report shell.
+        failed_page = text and r.status_code == 200 and "عملیات با اشکال مواجه گردید".encode() in content
+        if (r.status_code >= 500 or failed_page) and not last:
             await asyncio.sleep(RETRY_DELAY)
             continue
+        if failed_page:
+            raise ApiError("Codal could not generate the report (HTTP 200). Try again later.", 200)
         break
 
-    if r.status_code >= 400:
+    if r.status_code != 200:
         raise ApiError(_status_message(r, host), r.status_code)
     if text:
         body = content.decode("utf-8", "replace")
+        lower = body.lower()
+        if (
+            "</html>" not in lower
+            or "\ufffd" in body
+            or "object moved" in lower
+            or 'http-equiv="refresh"' in lower
+            or "server error in '/" in lower
+        ):
+            raise ApiError("Invalid or incomplete Codal page.", 200)
     else:
         try:
             body = json_lib.loads(content)
         except ValueError as e:
             raise ApiError(f"{host} returned a non-JSON response (HTTP {r.status_code}).", r.status_code) from e
+    if parse:
+        body = parse(body)
+    elif text:
+        return body  # Only validated report and attachment data belongs in the cache.
     if len(_cache) >= CACHE_MAX:
         _cache.pop(next(iter(_cache)))
     _cache[key] = (time.monotonic(), ttl, copy.deepcopy(body))
     return body
 
 
-async def _request(url, query, headers, host, text) -> tuple[httpx.Response, bytes]:
+async def _request(url, headers, host, text) -> tuple[httpx.Response, bytes]:
     global _lock, _last, _blocked_until
     if _lock is None:
         _lock = asyncio.Lock()
@@ -201,9 +246,10 @@ async def _request(url, query, headers, host, text) -> tuple[httpx.Response, byt
             await asyncio.sleep(wait)
         client = _get_client()
         try:
-            async with client.stream("GET", url, params=query, headers=headers) as r:
+            timeout = httpx.Timeout(90, connect=4) if text and SLOW_LETTERS else client.timeout
+            async with client.stream("GET", url, headers=headers, timeout=timeout) as r:
                 content = b"" if r.status_code == 429 else await _read_capped(r, host)
-                if r.status_code == 429 or (text and b"Captcha.aspx/GetCaptchaImage" in content):
+                if r.status_code == 429 or b"Captcha.aspx/GetCaptchaImage" in content or b"captchaImage" in content:
                     seconds = _cooldown(r.headers.get("retry-after"))
                     _blocked_until = time.monotonic() + seconds
                     raise ApiError(_blocked_message(seconds), 429)
