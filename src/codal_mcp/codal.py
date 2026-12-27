@@ -49,7 +49,7 @@ REPORTING = {
 
 def _ascii(v: Any) -> str:
     """Persian/Arabic digits to ASCII and runs of spaces collapsed, as the site renders them."""
-    return re.sub(r"\s+", " ", str(v or "").translate(_DIGITS)).strip()
+    return re.sub(r"\s+", " ", str("" if v is None else v).translate(_DIGITS)).strip()
 
 
 def _key(v: str) -> str:
@@ -62,7 +62,12 @@ def _jalali(v: str | None, name: str) -> str | None:
         return None
     s = _ascii(v).replace("-", "/")
     m = re.fullmatch(r"(\d{4})/(\d{1,2})/(\d{1,2})", s)
-    if not m or not 1300 <= int(m[1]) <= 1500 or not 1 <= int(m[2]) <= 12 or not 1 <= int(m[3]) <= 31:
+    if (
+        not m
+        or not 1300 <= int(m[1]) <= 1500
+        or not 1 <= int(m[2]) <= 12
+        or not 1 <= int(m[3]) <= (31 if int(m[2]) <= 6 else 30)
+    ):
         raise ApiError(f"{name} must be a Jalali (Persian calendar) date like 1405/07/01, got {v!r}.")
     return f"{m[1]}/{int(m[2]):02d}/{int(m[3]):02d}"
 
@@ -174,14 +179,18 @@ async def cd_search_letters(
     No filters lists the newest letters of all companies. `total` = matches, `pages` = page count. Pass a
     letter's `tracing_no` to cd_letter to read it. No results: check the symbol with cd_company or widen filters.
     """
+    start = _jalali(from_date, "from_date")
+    end = _jalali(to_date, "to_date")
+    if start and end and start > end:
+        raise ApiError("from_date must not be after to_date.")
     body = await _search(
         {
             "Symbol": _symbol(symbol),
             "Category": category,
             "LetterType": letter_type,
             "Subject": _ascii(title) or None,
-            "FromDate": _jalali(from_date, "from_date"),
-            "ToDate": _jalali(to_date, "to_date"),
+            "FromDate": start,
+            "ToDate": end,
             "Length": period_months,
             "TracingNo": tracing_no,
             "PageNumber": page,
@@ -372,11 +381,19 @@ def _report(html: str) -> dict[str, Any]:
         out["listed_capital"] = _label(html, "ctl00_lblListedCapital")
         tables, size = [], 0
         for t in _tables(ds):
-            size += sum(len(r) + 1 for r in t["rows"])
-            if size > MAX_TEXT and tables:
-                out["truncated"] = True
+            rows = []
+            for row in t["rows"]:
+                size += len(row) + 1
+                if size > MAX_TEXT:
+                    out["truncated"] = True
+                    break
+                rows.append(row)
+            if rows:
+                tables.append({**t, "rows": rows})
+            if size > MAX_TEXT:
+                if not tables:
+                    raise ApiError("The first report row exceeds the output limit. Use the Excel or PDF file.")
                 break
-            tables.append(t)
         out["tables"] = tables
     else:
         if "var datasource" in html or not (_label(html, "lblCompany") or "ucLetterAuditing" in html):
@@ -437,11 +454,16 @@ async def cd_letter(
     return out
 
 
-async def _companies() -> list[dict[str, Any]]:
-    body = await fetch(f"{SEARCH}/v1/companies", ttl=LOOKUP_TTL)
-    if not isinstance(body, list) or not body:
-        raise ApiError("codal.ir returned no company list.")
-    return [c for c in body if isinstance(c, dict)]
+def _records(body: Any) -> list[dict[str, Any]]:
+    if not isinstance(body, list) or not body or not all(isinstance(item, dict) for item in body):
+        raise ApiError("Codal returned an invalid lookup list.")
+    return body
+
+
+def _years(body: Any) -> list[str]:
+    if not isinstance(body, list) or not all(isinstance(y, str) and y.strip() for y in body):
+        raise ApiError("Codal returned invalid fiscal years.")
+    return [_ascii(y) for y in body]
 
 
 @tool("Find a company on Codal")
@@ -460,9 +482,9 @@ async def cd_company(
     q = _key(query)
     if not q:
         raise ApiError("query must not be empty.")
-    companies = await _companies()
-    groups = await fetch(f"{SEARCH}/v1/IndustryGroup", ttl=LOOKUP_TTL)
-    industry = {g.get("Id"): g.get("Name") for g in groups if isinstance(g, dict)} if isinstance(groups, list) else {}
+    companies = await fetch(f"{SEARCH}/v1/companies", ttl=LOOKUP_TTL, parse=_records)
+    groups = await fetch(f"{SEARCH}/v1/IndustryGroup", ttl=LOOKUP_TTL, parse=_records)
+    industry = {g.get("Id"): g.get("Name") for g in groups}
     ranked = []
     for c in companies:
         sy, name = _key(str(c.get("sy") or "")), _key(str(c.get("n") or ""))
@@ -496,9 +518,7 @@ async def cd_letter_types(
 
     No argument: the 11 groups. With `category`: its types; use a type `id` as `letter_type` in cd_search_letters.
     """
-    body = await fetch(f"{SEARCH}/v1/categories", ttl=LOOKUP_TTL)
-    if not isinstance(body, list):
-        raise ApiError("codal.ir returned no category list.")
+    body = await fetch(f"{SEARCH}/v1/categories", ttl=LOOKUP_TTL, parse=_records)
     cats = [c for c in body if isinstance(c, dict) and isinstance(c.get("Code"), int) and c["Code"] > 0]
 
     def types(c: dict[str, Any]) -> dict[int, str]:
@@ -537,7 +557,5 @@ async def cd_financial_years(
     sy = _symbol(symbol)
     if not sy:
         raise ApiError("symbol must not be empty.")
-    body = await fetch(f"{SEARCH}/v1/financialYears", {"Symbol": sy}, ttl=LOOKUP_TTL)
-    if not isinstance(body, list):
-        raise ApiError("codal.ir returned no fiscal years.")
-    return {"symbol": sy, "year_ends": [_ascii(y) for y in body]}
+    years = await fetch(f"{SEARCH}/v1/financialYears", {"Symbol": sy}, ttl=LOOKUP_TTL, parse=_years)
+    return {"symbol": sy, "year_ends": years}
